@@ -20,6 +20,9 @@ pub const Plan = struct {
     header_delay_ms: u32 = 0,
     body_delay_ms: u32 = 0,
     prefix_before_delay: usize = 0,
+    /// Pace fixed-length or close-delimited bodies without chunked wire framing.
+    /// The body remains borrowed and bounded; delays stay inside the request budget.
+    stream: ?struct { size: usize, delay_ms: u32 = 0 } = null,
     release: ?*Io.Event = null,
     release_ms: u32 = 30000,
     withhold: enum { none, headers, body } = .none,
@@ -72,6 +75,10 @@ pub const ResponseWriter = struct {
     fn planInner(self: *ResponseWriter, plan: Plan) anyerror!void {
         try self.validate(plan.response);
         if (plan.framing == .chunked and plan.framing.chunked.size == 0) return error.InvalidChunkSize;
+        if (plan.stream) |stream| {
+            if (stream.size == 0) return error.InvalidStreamSize;
+            if (plan.framing == .chunked) return error.ConflictingStreamFraming;
+        }
         if (plan.fault == .omit_final_chunk and plan.framing != .chunked) return error.InvalidFramingFault;
         if (plan.fault == .length_extra and plan.framing != .content_length) return error.InvalidFramingFault;
         const length = std.math.add(usize, plan.response.body.len, if (plan.fault == .length_extra) plan.fault.length_extra else 0) catch return error.ResponseTooLarge;
@@ -105,6 +112,14 @@ pub const ResponseWriter = struct {
                         offset = end;
                     }
                     if (plan.fault != .omit_final_chunk) try self.write("0\r\n\r\n");
+                } else if (plan.stream) |stream| {
+                    var offset = prefix;
+                    while (offset < body.len) {
+                        const end = offset + @min(stream.size, body.len - offset);
+                        try self.write(body[offset..end]);
+                        offset = end;
+                        if (offset < body.len and stream.delay_ms != 0) try self.io.sleep(.fromMilliseconds(stream.delay_ms), .awake);
+                    }
                 } else try self.write(body[prefix..]);
             }
         }

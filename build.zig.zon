@@ -1,6 +1,6 @@
 .{
     .name = .http_fixture,
-    .version = "0.2.0",
+    .version = "0.2.1",
     .fingerprint = 0xfe652558774c14,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{},

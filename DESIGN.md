@@ -32,14 +32,14 @@ The server applies finite head, overall request and response-write budgets;
 flush is inside the write budget. Teardown is nonfallible and must not close the
 socket. The initial plain adapter owns only its stream reader/writer wrapper.
 Synthetic open/handshake/read/write/flush failures and handshake cancellation
-are covered; actual TLS integration is not delivered.
+are covered; actual TLS integration belongs to consumer adapters.
 
 Connection buffers live until transport teardown. Each request has an arena;
 request target, header bytes and body are valid only during its handler. Header
 bytes are copied before parsing a body invalidates the HTTP reader's storage.
-The initial policy processes one request then closes. Future persistence must
-retain transport/parser buffers across requests, release the arena between
-requests and explicitly define idle/request-count policies.
+The close-after-response policy processes one request then closes. Persistent
+policy retains transport/parser buffers across requests, releases each request
+arena and uses the idle/request-count policies described below.
 
 Bounds:
 
@@ -93,3 +93,19 @@ Standard framing overhead is outside the response payload/header admission limit
 EOF before the first request is an abandoned preconnect, not a malformed request;
 partial heads and read/write failures still surface. `completed` counts connections;
 `requests` and `active_handlers` count admitted handler calls.
+
+## Paced fixed-length transfer (0.2.1)
+
+`Plan.stream` sends a finite borrowed body in flushed pieces, with a cancellable
+delay between pieces. It applies to content-length and close-delimited framing;
+chunked framing already has its own piece size/delay and rejects a simultaneous
+stream setting. A zero stream size rejects before sending headers. Declared
+length faults still work, allowing oversized/truncated download controls without
+allocating the advertised length. Prefix and body-delay controls precede pacing.
+
+Each piece has the existing write deadline and the complete transfer retains the
+request deadline. A disconnected receiver causes a write failure and connection
+closure; `on_close` and snapshots expose that failure after the handler stops.
+This is distinct from `response.peer_closed`, which records positively observed
+EOF in withholding plans. Local shutdown cancellation is a separate closure
+reason. No unbounded generator, browser policy or download threshold is added.

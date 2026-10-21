@@ -1,7 +1,10 @@
 const std = @import("std");
 const F = @import("http_fixture");
 fn reply(_: *anyopaque, input: F.Input) anyerror!void {
-    try input.response.send(.{ .body = "hello fixture\n", .headers = &.{.{ .name = "Content-Type", .value = "text/plain" }} });
+    try input.response.sendPlan(.{
+        .response = .{ .body = "hello fixture\n", .headers = &.{.{ .name = "Content-Type", .value = "text/plain" }} },
+        .stream = .{ .size = 2, .delay_ms = 1 },
+    });
 }
 pub fn main(init: std.process.Init) !void {
     var context: u8 = 0;

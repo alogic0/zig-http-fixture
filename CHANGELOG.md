@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Pace fixed-length and close-delimited bodies independently of HTTP chunk framing.
+- Preserve declared-length fault controls during paced transfer; verify that a
+  client disconnect ends the active writer and surfaces a closure failure.
+
 ## 0.1.0
 
 Initial concurrent loopback fixture core: bounded requests and complete responses,

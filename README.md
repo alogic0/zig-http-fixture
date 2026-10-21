@@ -1,5 +1,10 @@
 # zig-http-fixture
 
+Version 0.2.1 adds paced fixed-length/close-delimited transfers through
+`ResponsePlan.stream`. It preserves declared-length fault controls and surfaces
+client-disconnect write failures through closure observations. See
+[the transfer contract](DESIGN.md#paced-fixed-length-transfer-021).
+
 A small Zig library for bounded concurrent loopback HTTP test servers.
 Requires the compiler pinned in `.zigversion` (0.17.0). No external dependencies.
 The initial supported and verified platform is Linux.

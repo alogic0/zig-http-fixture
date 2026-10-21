@@ -670,3 +670,74 @@ test "transport diagnostics preserve protocol cause through generic reader failu
     try server.start();
     try rejected(&server, get, error.SyntheticProtocolFailure);
 }
+
+test "HTTP-04 paced fixed-length bodies preserve binary bytes and framing faults" {
+    for (0..3) |mode| {
+        var handler: Planned = .{};
+        handler.plan.close = true;
+        handler.plan.stream = .{ .size = 2, .delay_ms = 1 };
+        handler.plan.prefix_before_delay = 1;
+        handler.plan.body_delay_ms = 1;
+        if (mode == 1) handler.plan.fault = .{ .length_extra = 20 * 1024 * 1024 };
+        if (mode == 2) handler.plan.framing = .close_delimited;
+        var server = try F.Server.init(t.allocator, t.io, handler.options());
+        defer server.deinit();
+        try server.start();
+        const wire = try request(server.address(), get);
+        defer t.allocator.free(wire);
+        const head_end = (std.mem.find(u8, wire, "\r\n\r\n") orelse return error.MissingResponseHead) + 4;
+        try t.expectEqualStrings("abc\x00def", wire[head_end..]);
+        try t.expect(std.mem.find(u8, wire, "Transfer-Encoding") == null);
+        if (mode == 0) try t.expect(std.mem.find(u8, wire, "Content-Length: 7\r\n") != null);
+        if (mode == 1) try t.expect(std.mem.find(u8, wire, "Content-Length: 20971527\r\n") != null);
+        if (mode == 2) try t.expect(std.mem.find(u8, wire, "Content-Length") == null);
+        try waitState(&server, .finished, 1);
+        try t.expectEqual(0, server.snapshot().active_handlers);
+        try t.expectEqual(0, server.snapshot().failures);
+    }
+}
+
+test "HTTP-04 paced fixed-length transfer stops after the receiving peer closes" {
+    const body = try t.allocator.alloc(u8, 1024 * 1024);
+    defer t.allocator.free(body);
+    @memset(body, 'x');
+    var handler: Planned = .{};
+    handler.plan.response.body = body;
+    handler.plan.stream = .{ .size = 4096, .delay_ms = 20 };
+    var opts = handler.options();
+    opts.limits.max_response_bytes = body.len;
+    opts.deadlines.request_total_ms = 10000;
+    var server = try F.Server.init(t.allocator, t.io, opts);
+    defer server.deinit();
+    try server.start();
+    {
+        const peer = try server.address().connect(t.io, .{ .mode = .stream });
+        defer peer.close(t.io);
+        try send(peer, get);
+        var buffer: [1024]u8 = undefined;
+        var reader = peer.reader(t.io, &buffer);
+        // Receiving body bytes proves the response is actively transferring.
+        while (try reader.interface.takeByte() != 'x') {}
+        try t.expectEqual(1, server.snapshot().active_handlers);
+    }
+    // This deadline is shorter than the >5-second complete transfer and no
+    // server cancellation is requested until after these assertions.
+    try waitState(&server, .failed, 1);
+    try t.expectEqual(error.WriteFailed, server.snapshot().first_error.?);
+    try t.expectEqual(0, server.snapshot().active_handlers);
+    try t.expectEqual(0, server.snapshot().active);
+    try t.expectEqual(0, server.snapshot().canceled);
+    try t.expectEqual(1, server.snapshot().closures[@backingInt(F.CloseReason.failure)]);
+}
+
+test "HTTP-04 invalid pacing rejects before publishing headers" {
+    for ([_]bool{ false, true }) |conflict| {
+        var handler: Planned = .{};
+        handler.plan.stream = .{ .size = if (conflict) 1 else 0 };
+        if (conflict) handler.plan.framing = .{ .chunked = .{ .size = 1 } };
+        var server = try F.Server.init(t.allocator, t.io, handler.options());
+        defer server.deinit();
+        try server.start();
+        try rejected(&server, get, if (conflict) error.ConflictingStreamFraming else error.InvalidStreamSize);
+    }
+}
