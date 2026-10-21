@@ -15,7 +15,7 @@ from a dependency configured with the consumer's target and optimization mode.
 `compiled_mode` exposes the provider's actual mode for acceptance checks.
 
 The caller supplies a loopback address (port zero is supported), handler context,
-limits, deadlines and an explicit `close_after_response` policy. Call `start`
+limits, deadlines and an explicit `close_after_response` or bounded `persistent` policy. Call `start`
 only after the server has its final address in memory. Keep the server and borrowed
 contexts stable until `stopAndJoin`; call `deinit` to release observation storage.
 Use `snapshot().first_error` to reject failed fixtures, including asynchronous
@@ -27,10 +27,17 @@ complete response with `input.response.send(.{ .body = bytes })`. The bytes need
 only outlive the send. Optional bounded observations copy targets and bodies;
 inspect them after join, before deinit. See [ownership and limits](DESIGN.md).
 
-The initial release closes each response. Persistent connections, streaming/raw
-fault responses and TLS adapters are future capabilities. A transport factory
-already separates HTTP parsing from socket protocol state; adapter conformance
-is tested with synthetic failures, without claiming actual TLS integration.
+Version 0.2 supports sequential persistent requests, bounded idle/request-count
+policies, stable connection IDs and sequence numbers. Response plans provide
+chunk streaming, delays, release barriers, withholding with peer EOF observation,
+disconnects and explicitly selected framing faults. `sendRaw` sends malformed
+protocol bytes and always closes. Closure callbacks and counters distinguish
+normal policy closure, peer EOF, cancellation, idle expiry and failures.
+
+The transport factory keeps protocol state across requests and has a bounded
+handshake. Adapters borrow the socket; the core joins I/O, destroys adapter state,
+then closes the socket. Plain and synthetic transport tests run here; actual TLS
+implementation and integration checks belong to consumers.
 
 ## Isolated package check
 

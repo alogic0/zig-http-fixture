@@ -17,6 +17,8 @@ pub const Transport = struct {
     writer: *Io.Writer,
     handshake: *const fn (*anyopaque, Io, Io.Timeout) anyerror!void,
     deinit: *const fn (*anyopaque, A) void,
+    /// Recover protocol/cancellation details hidden by Reader/Writer error sets.
+    last_error: ?*const fn (*anyopaque) ?anyerror = null,
 };
 pub const Factory = struct {
     context: ?*anyopaque = null,

@@ -66,3 +66,30 @@ Tests cover real sockets, overlapping traffic, all admission dimensions, byte
 bodies, request lifetimes, stop during accept/head/handler/write, finite deadlines,
 allocation failure, task-start failure, repeated cleanup and adapter failure.
 The library installs no signals and changes no process/group policy.
+
+## Persistent requests and response plans (0.2)
+
+The HTTP parser, transport and read/write buffers live for the connection.
+Request arenas are destroyed after each callback. Retained observations include
+connection ID and sequence, and can be released with `resetObservations` after
+join. A server cannot be restarted; initialize another server for another cycle.
+There is no pipelining guarantee. Bytes already read for the next request survive.
+
+Persistent policy requires finite idle milliseconds and a positive request count.
+Idle time starts after the preceding callback completes; once the next byte arrives,
+the head and total request budgets apply. Client `Connection: close` and all raw,
+disconnect, withholding and malformed-framing plans prevent reuse. `on_close`
+borrows its context until join and is called once after transport/socket teardown.
+Counters are bounded storage; callback consumers own any retained closure records.
+
+Plans borrow their body, headers, optional release event and waiting flag until
+return. Every socket write/flush has a write deadline, and the entire plan remains
+inside the request deadline. Delays and release waits are cancellable. Withholding
+waits for actual transport EOF with an explicit deadline; unexpected bytes are an
+error. The callback may inspect `response.peer_closed` after completion. Chunked
+plans send and flush bounded pieces of the provided byte body. Infinite generators
+are not exposed. Raw bytes and framing faults are explicit test-only operations.
+Standard framing overhead is outside the response payload/header admission limit.
+EOF before the first request is an abandoned preconnect, not a malformed request;
+partial heads and read/write failures still surface. `completed` counts connections;
+`requests` and `active_handlers` count admitted handler calls.

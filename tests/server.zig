@@ -333,6 +333,7 @@ test "P1-HTTP-05 task-start failures close accepted sockets and join listener" {
 
 const FaultFactory = struct {
     mode: enum { open, handshake, wait, read, write, flush },
+    diagnostic: ?anyerror = null,
     opened: std.atomic.Value(usize) = .init(0),
     destroyed: std.atomic.Value(usize) = .init(0),
     entered: Io.Event = .unset,
@@ -356,6 +357,10 @@ const FaultFactory = struct {
             self.plain.deinit(self.plain.context, a);
             a.destroy(self);
         }
+        fn lastError(context: *anyopaque) ?anyerror {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            return self.factory.diagnostic;
+        }
         fn flush(_: *Io.Writer) Io.Writer.Error!void {
             return error.WriteFailed;
         }
@@ -375,6 +380,7 @@ const FaultFactory = struct {
             .writer = if (self.mode == .write or self.mode == .flush) &adapter.bad_writer else adapter.plain.writer,
             .handshake = Adapter.handshake,
             .deinit = Adapter.deinit,
+            .last_error = Adapter.lastError,
         };
     }
 };
@@ -465,4 +471,202 @@ test "response errors cannot be hidden by the handler" {
     try rejected(&server, get, error.ResponseTooLarge);
     server.stopAndJoin();
     try t.expectEqual(@as(u64, 0), server.snapshot().completed);
+}
+
+const Planned = struct {
+    plan: F.ResponsePlan = .{ .response = .{ .body = "abc\x00def" } },
+    raw: ?[]const u8 = null,
+    entered: Io.Event = .unset,
+    eof: std.atomic.Value(bool) = .init(false),
+    calls: usize = 0,
+    fn handle(ctx: *anyopaque, input: F.Input) anyerror!void {
+        const self: *@This() = @ptrCast(@alignCast(ctx));
+        self.entered.set(input.io);
+        self.calls += 1;
+        // Exercise per-request allocation; no retained observation borrows it.
+        @memset(try input.allocator.alloc(u8, 16384), 0xa5);
+        if (self.raw) |raw| try input.response.sendRaw(raw) else try input.response.sendPlan(self.plan);
+        self.eof.store(input.response.peer_closed, .release);
+    }
+    fn options(self: *@This()) F.Options {
+        var ignored: Handler = .{};
+        var result = @import("server.zig").options(&ignored);
+        result.handler = .{ .context = self, .handle = handle };
+        result.connection_policy = .{ .persistent = .{ .idle_ms = 100, .max_requests = 100 } };
+        result.observations = .{ .bounded = .{ .max_count = 128, .max_bytes = 4096 } };
+        return result;
+    }
+};
+fn fetch(client: *std.http.Client, address: Io.net.IpAddress) !void {
+    const uri_text = try t.allocator.print("http://127.0.0.1:{d}/hello", .{address.getPort()});
+    defer t.allocator.free(uri_text);
+    var req = try client.request(.GET, try std.Uri.parse(uri_text), .{});
+    defer req.deinit();
+    try req.sendBodiless();
+    var res = try req.receiveHead(&.{});
+    var buffer: [128]u8 = undefined;
+    const body = try res.reader(&buffer).allocRemaining(t.allocator, .limited(1024));
+    defer t.allocator.free(body);
+    try t.expectEqualStrings("abc\x00def", body);
+}
+
+test "HTTP-03 persistent identities, request storage, idle close and reconnect" {
+    var handler: Planned = .{};
+    var server = try F.Server.init(t.allocator, t.io, handler.options());
+    defer server.deinit();
+    try server.start();
+    var client: std.http.Client = .{ .allocator = t.allocator, .io = t.io };
+    defer client.deinit();
+    for (0..50) |_| try fetch(&client, server.address());
+    try t.expectEqual(1, server.snapshot().accepted);
+    try t.io.sleep(.fromMilliseconds(200), .awake);
+    try t.expectEqual(1, server.snapshot().closures[@backingInt(F.CloseReason.idle_deadline)]);
+    // A fresh client deliberately reconnects after observable idle expiry.
+    client.deinit();
+    client = .{ .allocator = t.allocator, .io = t.io };
+    try fetch(&client, server.address());
+    server.stopAndJoin();
+    const rows = server.observations();
+    try t.expectEqual(51, rows.len);
+    for (rows[0..50], 1..) |row, sequence| {
+        try t.expectEqual(1, row.connection_id);
+        try t.expectEqual(sequence, row.sequence);
+        try t.expectEqualStrings("/hello", row.target);
+    }
+    try t.expectEqual(2, rows[50].connection_id);
+    try t.expectEqual(1, rows[50].sequence);
+    try t.expectEqual(0, server.snapshot().active_handlers);
+    server.resetObservations();
+    try t.expectEqual(0, server.observations().len);
+}
+
+test "HTTP-03 bounded request count, explicit close and buffered next request" {
+    var handler: Planned = .{};
+    var opts = handler.options();
+    opts.connection_policy.persistent.max_requests = 2;
+    var server = try F.Server.init(t.allocator, t.io, opts);
+    defer server.deinit();
+    try server.start();
+    // Though pipelining is not promised, already-buffered sequential bytes survive.
+    const response = try request(server.address(), get ++ get);
+    defer t.allocator.free(response);
+    try t.expectEqual(2, std.mem.count(u8, response, "abc\x00def"));
+    try waitState(&server, .finished, 1);
+    try t.expectEqual(1, server.snapshot().closures[@backingInt(F.CloseReason.request_limit)]);
+    const close_response = try request(server.address(), "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    defer t.allocator.free(close_response);
+    try waitState(&server, .finished, 2);
+    try t.expectEqual(1, server.snapshot().closures[@backingInt(F.CloseReason.client_close)]);
+}
+
+test "HTTP-04 chunked response, wire faults and raw upgrade rejection" {
+    for (0..5) |mode| {
+        var handler: Planned = .{};
+        handler.plan.close = true;
+        switch (mode) {
+            0 => handler.plan.framing = .{ .chunked = .{ .size = 2, .delay_ms = 1 } },
+            1 => {
+                handler.plan.framing = .{ .chunked = .{ .size = 3 } };
+                handler.plan.fault = .omit_final_chunk;
+            },
+            2 => handler.plan.fault = .{ .length_extra = 5 },
+            3 => handler.plan.framing = .close_delimited,
+            4 => handler.raw = "HTTP/1.1 101 Invalid\r\nUpgrade: nope\r\n\r\n",
+            else => unreachable,
+        }
+        var server = try F.Server.init(t.allocator, t.io, handler.options());
+        defer server.deinit();
+        try server.start();
+        const wire = try request(server.address(), get);
+        defer t.allocator.free(wire);
+        switch (mode) {
+            0 => try t.expect(std.mem.endsWith(u8, wire, "2\r\nab\r\n2\r\nc\x00\r\n2\r\nde\r\n1\r\nf\r\n0\r\n\r\n")),
+            1 => try t.expect(!std.mem.endsWith(u8, wire, "0\r\n\r\n")),
+            2 => try t.expect(std.mem.find(u8, wire, "Content-Length: 12\r\n") != null),
+            3 => try t.expect(std.mem.find(u8, wire, "Content-Length") == null),
+            4 => try t.expectEqualStrings(handler.raw.?, wire),
+            else => unreachable,
+        }
+        try waitState(&server, .finished, 1);
+        try t.expectEqual(0, server.snapshot().failures);
+        try t.expectEqual(1, server.snapshot().closures[@backingInt(F.CloseReason.intentional)]);
+    }
+}
+
+test "HTTP-04 withholding observes peer EOF and release barrier cancels cleanly" {
+    inline for (.{ .headers, .body }) |phase| {
+        var waiting: std.atomic.Value(bool) = .init(false);
+        var handler: Planned = .{};
+        handler.plan.withhold = phase;
+        handler.plan.waiting = &waiting;
+        var server = try F.Server.init(t.allocator, t.io, handler.options());
+        defer server.deinit();
+        try server.start();
+        {
+            const peer = try server.address().connect(t.io, .{ .mode = .stream });
+            defer peer.close(t.io);
+            try send(peer, get);
+            for (0..1000) |_| {
+                if (waiting.load(.acquire)) break;
+                try t.io.sleep(.fromMilliseconds(1), .awake);
+            }
+            try t.expect(waiting.load(.acquire));
+            if (phase == .body) {
+                var buffer: [1024]u8 = undefined;
+                var reader = peer.reader(t.io, &buffer);
+                while (try reader.interface.takeByte() != 'a') {}
+            }
+        }
+        try waitState(&server, .finished, 1);
+        try t.expect(handler.eof.load(.acquire));
+        try t.expectEqual(0, server.snapshot().active_handlers);
+    }
+    var release: Io.Event = .unset;
+    var handler: Planned = .{};
+    handler.plan.release = &release;
+    var server = try F.Server.init(t.allocator, t.io, handler.options());
+    defer server.deinit();
+    try server.start();
+    const peer = try server.address().connect(t.io, .{ .mode = .stream });
+    defer peer.close(t.io);
+    try send(peer, get);
+    try handler.entered.waitTimeout(t.io, .{ .duration = .{ .raw = .fromSeconds(1), .clock = .awake } });
+    server.stopAndJoin();
+    try t.expectEqual(0, server.snapshot().active_handlers);
+    try t.expectEqual(1, server.snapshot().canceled);
+}
+
+test "HTTP-04 delayed chunk stream is joined on shutdown and barrier releases" {
+    var release: Io.Event = .unset;
+    var handler: Planned = .{};
+    handler.plan.release = &release;
+    handler.plan.framing = .{ .chunked = .{ .size = 1, .delay_ms = 1000 } };
+    var server = try F.Server.init(t.allocator, t.io, handler.options());
+    defer server.deinit();
+    try server.start();
+    const peer = try server.address().connect(t.io, .{ .mode = .stream });
+    defer peer.close(t.io);
+    try send(peer, get);
+    try handler.entered.waitTimeout(t.io, .{ .duration = .{ .raw = .fromSeconds(1), .clock = .awake } });
+    try t.expectEqual(1, server.snapshot().active_handlers);
+    release.set(t.io);
+    var buffer: [1024]u8 = undefined;
+    var reader = peer.reader(t.io, &buffer);
+    // Head arrival proves the explicit barrier was released before cancellation.
+    try t.expectEqual('H', try reader.interface.takeByte());
+    server.stopAndJoin();
+    try t.expectEqual(0, server.snapshot().active);
+    try t.expectEqual(0, server.snapshot().active_handlers);
+    try t.expectEqual(1, server.snapshot().canceled);
+}
+
+test "transport diagnostics preserve protocol cause through generic reader failure" {
+    var fault: FaultFactory = .{ .mode = .read, .diagnostic = error.SyntheticProtocolFailure };
+    var handler: Handler = .{};
+    var opts = options(&handler);
+    opts.transport_factory = .{ .context = &fault, .open = FaultFactory.open };
+    var server = try F.Server.init(t.allocator, t.io, opts);
+    defer server.deinit();
+    try server.start();
+    try rejected(&server, get, error.SyntheticProtocolFailure);
 }
