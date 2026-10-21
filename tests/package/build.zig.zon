@@ -1,0 +1,9 @@
+.{
+    .name = .fixture_package_consumer,
+    .fingerprint = 0x20b521c9adec306d,
+    .version = "0.0.0",
+    .minimum_zig_version = "0.17.0",
+    // The isolation check fills this with zig fetch --save=http_fixture.
+    .dependencies = .{},
+    .paths = .{ "build.zig", "build.zig.zon", "main.zig" },
+}

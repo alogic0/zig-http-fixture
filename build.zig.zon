@@ -1,0 +1,8 @@
+.{
+    .name = .http_fixture,
+    .version = "0.1.0",
+    .fingerprint = 0xfe652558774c14,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{},
+    .paths = .{ "build.zig", "build.zig.zon", ".zigversion", "src", "tests", "examples", "README.md", "DESIGN.md", "LICENSE", "NOTICE", "CHANGELOG.md" },
+}

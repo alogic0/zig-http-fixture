@@ -1,0 +1,8 @@
+zig-http-fixture
+Copyright (c) 2026 zig-http-fixture contributors
+
+The provider implementation is newly authored for the neutral ownership and
+HTTP fixture contract. It uses the Zig standard library's HTTP parser, framing,
+I/O and allocation interfaces; Zig's license applies to Zig itself.
+Extraction provenance and application-specific acceptance records are retained
+by the consumers. This package contains no application routes, data or assets.
