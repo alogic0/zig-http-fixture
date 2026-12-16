@@ -6,7 +6,7 @@ client-disconnect write failures through closure observations. See
 [the transfer contract](DESIGN.md#paced-fixed-length-transfer-021).
 
 A small Zig library for bounded concurrent loopback HTTP test servers.
-Requires the compiler pinned in `.zigversion` (0.17.0). No external dependencies.
+Requires the compiler pinned in `.zigversion` (0.17.1). No external dependencies.
 The initial supported and verified platform is Linux.
 
 ```sh
