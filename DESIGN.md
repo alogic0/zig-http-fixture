@@ -113,6 +113,7 @@ reason. No unbounded generator, browser policy or download threshold is added.
 ## Release version
 
 Run `zig build version` to check and print the manifest version. Use
-`zig build version -- set X.Y.Z` for a release. The repository build
-uses `versions.zon` and the pinned `zig-package-version` tool. Consumers
-of the fixture module skip that tool.
+`zig build version -- set X.Y.Z` for a release. Only this step uses
+`versions.zon` and `zig-package-version`, pinned in `tools/version`. Run it
+online once before using `--system` for version checks. Ordinary builds
+and consumers need no release dependencies.
