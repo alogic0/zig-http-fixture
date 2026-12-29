@@ -20,7 +20,8 @@ jobs:
         with:
           version: ${{ steps.zig-version.outputs.version }}
       - run: test "$(zig version)" = "$(cat .zigversion)"
-      - run: zig fmt --check build.zig build.zig.zon src tests examples
+      - run: zig fmt --check build.zig build.zig.zon versions.zon src tests examples
+      - run: zig build version
       - run: zig build test example -Doptimize=${{ matrix.optimize }} --summary all
       - name: Isolated immutable package consumer
         shell: bash

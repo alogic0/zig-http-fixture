@@ -3,6 +3,12 @@
     .version = "0.2.1",
     .fingerprint = 0xfe652558774c14,
     .minimum_zig_version = "0.17.1",
-    .dependencies = .{},
-    .paths = .{ "build.zig", "build.zig.zon", ".zigversion", "src", "tests", "examples", "README.md", "DESIGN.md", "LICENSE", "NOTICE", "CHANGELOG.md" },
+    .dependencies = .{
+        .package_version = .{
+            .lazy = true,
+            .url = "git+https://github.com/alogic0/zig-package-version.git#c9fac4a533e1ff731c26c03bab97ff80d795b2d5",
+            .hash = "package_version-0.1.0-18r-wdPkAADvN5KiJwmfxcgQ7n6zNqtpfx657qC-GlEX",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "versions.zon", ".zigversion", "src", "tests", "examples", "README.md", "DESIGN.md", "LICENSE", "NOTICE", "CHANGELOG.md" },
 }

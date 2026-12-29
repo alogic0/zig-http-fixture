@@ -12,4 +12,14 @@ pub fn build(b: *std.Build) void {
     const run_example = b.addRunArtifact(example);
     run_example.has_side_effects = true;
     b.step("example", "Run a finite loopback request and clean up").dependOn(&run_example.step);
+
+    // Consumers can build the public module without fetching release tools.
+    if (!b.isRoot()) return;
+    const version_step = b.step("version", "Check and print the package version or set it with -- set X.Y.Z");
+    const updater = b.dependency("package_version", .{ .target = b.graph.host });
+    const run_version = b.addRunArtifact(updater.artifact("zig-package-version"));
+    run_version.setCwd(b.path("."));
+    run_version.addPassthruArgs();
+    run_version.has_side_effects = true;
+    version_step.dependOn(&run_version.step);
 }
